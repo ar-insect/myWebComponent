@@ -11,6 +11,7 @@ export type QueryParams = Record<string, QueryValue>
 export interface FetchClientOptions {
   baseURL?: string
   headers?: HeadersInit
+  mockResolver?: FetchMockResolver
   timeout?: number
 }
 
@@ -50,6 +51,17 @@ export type FetchErrorInterceptor = (
   error: unknown,
   context: FetchRequestContext
 ) => MaybePromise<unknown>
+
+export interface FetchMockResponse<T = unknown> {
+  data: T
+  delay?: number
+  headers?: HeadersInit
+  status?: number
+}
+
+export type FetchMockResolver = (
+  context: FetchRequestContext
+) => MaybePromise<FetchMockResponse | undefined>
 
 export class FetchClientError extends Error {
   readonly status: number
@@ -161,6 +173,75 @@ function createController(signal?: AbortSignal, timeout?: number) {
   }
 }
 
+function createAbortError() {
+  try {
+    return new DOMException('The operation was aborted.', 'AbortError')
+  } catch {
+    const error = new Error('The operation was aborted.')
+    error.name = 'AbortError'
+    return error
+  }
+}
+
+function delay(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (ms <= 0) {
+      resolve()
+      return
+    }
+
+    const timeoutId = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+
+    const onAbort = () => {
+      clearTimeout(timeoutId)
+      reject(createAbortError())
+    }
+
+    if (signal?.aborted) {
+      onAbort()
+      return
+    }
+
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function isBodyValue(value: unknown): value is BodyInit {
+  return (
+    typeof value === 'string' ||
+    value instanceof Blob ||
+    value instanceof FormData ||
+    value instanceof URLSearchParams ||
+    value instanceof ArrayBuffer ||
+    ArrayBuffer.isView(value)
+  )
+}
+
+function createMockResponse(mock: FetchMockResponse) {
+  const headers = new Headers(mock.headers)
+  let body: BodyInit | null = null
+
+  if (mock.data !== null && mock.data !== undefined) {
+    if (isBodyValue(mock.data)) {
+      body = mock.data
+    } else {
+      if (!headers.has('content-type')) {
+        headers.set('content-type', 'application/json')
+      }
+
+      body = JSON.stringify(mock.data)
+    }
+  }
+
+  return new Response(body, {
+    headers,
+    status: mock.status ?? 200
+  })
+}
+
 async function parseResponse(response: Response) {
   if (response.status === 204) {
     return null
@@ -186,6 +267,7 @@ async function parseResponse(response: Response) {
 export class FetchClient {
   private readonly baseURL?: string
   private readonly headers: Headers
+  private readonly mockResolver?: FetchMockResolver
   private readonly timeout?: number
   private readonly requestInterceptors: FetchRequestInterceptor[] = []
   private readonly responseInterceptors: FetchResponseInterceptor[] = []
@@ -194,6 +276,7 @@ export class FetchClient {
   constructor(options: FetchClientOptions = {}) {
     this.baseURL = options.baseURL
     this.headers = new Headers(options.headers)
+    this.mockResolver = options.mockResolver
     this.timeout = options.timeout
   }
 
@@ -266,6 +349,31 @@ export class FetchClient {
     throw nextError
   }
 
+  private async resolveMockResponse<T>(
+    context: FetchRequestContext,
+    signal?: AbortSignal
+  ): Promise<FetchResponseContext<T> | undefined> {
+    if (!this.mockResolver) {
+      return undefined
+    }
+
+    const mock = await this.mockResolver(context)
+
+    if (!mock) {
+      return undefined
+    }
+
+    await delay(mock.delay ?? 0, signal)
+
+    const response = createMockResponse(mock)
+
+    return {
+      data: mock.data as T,
+      request: context,
+      response
+    }
+  }
+
   async request<T = unknown>(
     method: string,
     input: string,
@@ -304,27 +412,38 @@ export class FetchClient {
     const controller = createController(interceptedSignal, interceptedTimeout)
 
     try {
-      const response = await fetch(interceptedContext.url, {
-        ...interceptedContext.requestInit,
-        signal: controller.signal
-      })
-      const data = await parseResponse(response)
+      const mockResponseContext = await this.resolveMockResponse<T>(
+        interceptedContext,
+        controller.signal
+      )
 
-      if (!response.ok) {
+      const responseContext = mockResponseContext
+        ? mockResponseContext
+        : await (async () => {
+            const response = await fetch(interceptedContext.url, {
+              ...interceptedContext.requestInit,
+              signal: controller.signal
+            })
+            const data = await parseResponse(response)
+
+            return {
+              data: data as T,
+              request: interceptedContext,
+              response
+            }
+          })()
+
+      if (!responseContext.response.ok) {
         throw new FetchClientError(
-          `Request failed with status ${response.status}`,
-          response,
-          data
+          `Request failed with status ${responseContext.response.status}`,
+          responseContext.response,
+          responseContext.data
         )
       }
 
-      const responseContext = await this.runResponseInterceptors<T>({
-        data: data as T,
-        request: interceptedContext,
-        response
-      })
+      const nextResponseContext = await this.runResponseInterceptors<T>(responseContext)
 
-      return responseContext.data
+      return nextResponseContext.data
     } catch (error) {
       return this.runErrorInterceptors(error, interceptedContext)
     } finally {

@@ -1,4 +1,5 @@
 import { FetchClient } from './fetch'
+import { mockServer } from '../mock'
 
 function toNumber(value: string, fallback: number) {
   const parsed = Number(value)
@@ -21,5 +22,6 @@ export const request = new FetchClient({
   timeout: requestConfig.apiTimeout,
   headers: {
     Accept: 'application/json'
-  }
+  },
+  mockResolver: requestConfig.enableMock ? mockServer.resolve : undefined
 })

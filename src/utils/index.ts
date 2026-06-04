@@ -3,6 +3,8 @@ export {
   FetchClientError,
   type FetchClientOptions,
   type FetchErrorInterceptor,
+  type FetchMockResolver,
+  type FetchMockResponse,
   type FetchRequestOptions,
   type FetchRequestContext,
   type FetchRequestInterceptor,
