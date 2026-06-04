@@ -22,6 +22,35 @@ export interface FetchRequestOptions
   timeout?: number
 }
 
+export interface FetchRequestContext {
+  input: string
+  method: string
+  options: FetchRequestOptions
+  requestInit: RequestInit
+  url: string
+}
+
+export interface FetchResponseContext<T = unknown> {
+  data: T
+  request: FetchRequestContext
+  response: Response
+}
+
+type MaybePromise<T> = Promise<T> | T
+
+export type FetchRequestInterceptor = (
+  context: FetchRequestContext
+) => MaybePromise<FetchRequestContext>
+
+export type FetchResponseInterceptor<T = unknown> = (
+  context: FetchResponseContext<T>
+) => MaybePromise<FetchResponseContext<T>>
+
+export type FetchErrorInterceptor = (
+  error: unknown,
+  context: FetchRequestContext
+) => MaybePromise<unknown>
+
 export class FetchClientError extends Error {
   readonly status: number
   readonly response: Response
@@ -158,11 +187,83 @@ export class FetchClient {
   private readonly baseURL?: string
   private readonly headers: Headers
   private readonly timeout?: number
+  private readonly requestInterceptors: FetchRequestInterceptor[] = []
+  private readonly responseInterceptors: FetchResponseInterceptor[] = []
+  private readonly errorInterceptors: FetchErrorInterceptor[] = []
 
   constructor(options: FetchClientOptions = {}) {
     this.baseURL = options.baseURL
     this.headers = new Headers(options.headers)
     this.timeout = options.timeout
+  }
+
+  useRequestInterceptor(interceptor: FetchRequestInterceptor) {
+    this.requestInterceptors.push(interceptor)
+
+    return () => {
+      const index = this.requestInterceptors.indexOf(interceptor)
+
+      if (index >= 0) {
+        this.requestInterceptors.splice(index, 1)
+      }
+    }
+  }
+
+  useResponseInterceptor(interceptor: FetchResponseInterceptor) {
+    this.responseInterceptors.push(interceptor)
+
+    return () => {
+      const index = this.responseInterceptors.indexOf(interceptor)
+
+      if (index >= 0) {
+        this.responseInterceptors.splice(index, 1)
+      }
+    }
+  }
+
+  useErrorInterceptor(interceptor: FetchErrorInterceptor) {
+    this.errorInterceptors.push(interceptor)
+
+    return () => {
+      const index = this.errorInterceptors.indexOf(interceptor)
+
+      if (index >= 0) {
+        this.errorInterceptors.splice(index, 1)
+      }
+    }
+  }
+
+  private async runRequestInterceptors(context: FetchRequestContext) {
+    let nextContext = context
+
+    for (const interceptor of this.requestInterceptors) {
+      nextContext = await interceptor(nextContext)
+    }
+
+    return nextContext
+  }
+
+  private async runResponseInterceptors<T>(context: FetchResponseContext<T>) {
+    let nextContext = context as FetchResponseContext<unknown>
+
+    for (const interceptor of this.responseInterceptors) {
+      nextContext = await interceptor(nextContext)
+    }
+
+    return nextContext as FetchResponseContext<T>
+  }
+
+  private async runErrorInterceptors(
+    error: unknown,
+    context: FetchRequestContext
+  ): Promise<never> {
+    let nextError = error
+
+    for (const interceptor of this.errorInterceptors) {
+      nextError = await interceptor(nextError, context)
+    }
+
+    throw nextError
   }
 
   async request<T = unknown>(
@@ -190,11 +291,21 @@ export class FetchClient {
       }
     }
 
-    const controller = createController(signal ?? undefined, timeout ?? this.timeout)
+    const initialContext: FetchRequestContext = {
+      input,
+      method,
+      options,
+      requestInit,
+      url: buildURL(input, params, this.baseURL)
+    }
+    const interceptedContext = await this.runRequestInterceptors(initialContext)
+    const interceptedSignal = interceptedContext.options.signal ?? signal ?? undefined
+    const interceptedTimeout = interceptedContext.options.timeout ?? timeout ?? this.timeout
+    const controller = createController(interceptedSignal, interceptedTimeout)
 
     try {
-      const response = await fetch(buildURL(input, params, this.baseURL), {
-        ...requestInit,
+      const response = await fetch(interceptedContext.url, {
+        ...interceptedContext.requestInit,
         signal: controller.signal
       })
       const data = await parseResponse(response)
@@ -207,7 +318,15 @@ export class FetchClient {
         )
       }
 
-      return data as T
+      const responseContext = await this.runResponseInterceptors<T>({
+        data: data as T,
+        request: interceptedContext,
+        response
+      })
+
+      return responseContext.data
+    } catch (error) {
+      return this.runErrorInterceptors(error, interceptedContext)
     } finally {
       controller.cleanup()
     }

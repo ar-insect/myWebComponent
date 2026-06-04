@@ -2,7 +2,12 @@ export {
   FetchClient,
   FetchClientError,
   type FetchClientOptions,
+  type FetchErrorInterceptor,
   type FetchRequestOptions,
+  type FetchRequestContext,
+  type FetchRequestInterceptor,
+  type FetchResponseContext,
+  type FetchResponseInterceptor,
   type QueryParams,
   type QueryValue
 } from './fetch'

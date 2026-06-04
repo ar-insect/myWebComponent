@@ -1,5 +1,6 @@
 import { defineCustomElement } from 'vue'
 import MyGreetingElement from './MyGreeting.ce.vue'
+import './styles/index.scss'
 
 const MyGreeting = defineCustomElement(MyGreetingElement)
 
