@@ -4,6 +4,28 @@
       Vue 3 + TypeScript
     </p>
     <h1>你好，{{ props.name }}</h1>
+    <div class="actions">
+      <button
+        v-if="!isLoggedIn"
+        class="button"
+        :class="{ 'is-loading': userLoading }"
+        type="button"
+        :disabled="userLoading"
+        @click="loginAndLoadUserInfo"
+      >
+        {{ userLoading ? '登录中...' : '登录' }}
+      </button>
+      <button
+        v-else
+        class="button button-secondary"
+        :class="{ 'is-loading': userLoading }"
+        type="button"
+        :disabled="userLoading"
+        @click="logout"
+      >
+        {{ userLoading ? '处理中...' : '退出' }}
+      </button>
+    </div>
     <div class="user-card">
       <p
         v-if="loginMessage && !userLoading && !userError"
@@ -19,6 +41,11 @@
       <template v-else-if="userError">
         <p class="desc error">
           {{ userError }}
+        </p>
+      </template>
+      <template v-else-if="!isLoggedIn">
+        <p class="desc">
+          点击登录后获取用户信息，当前使用 mock 账号 `admin / 123456`。
         </p>
       </template>
       <template v-else-if="userInfo">
@@ -41,7 +68,8 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
+import { Loading } from './decorators'
 import { request } from './utils'
 
 interface UserInfoResponse {
@@ -84,47 +112,67 @@ const loginMessage = ref('')
 const loadingText = ref('正在登录...')
 const userLoading = ref(false)
 const userError = ref('')
+const authToken = ref('')
 
-async function login() {
-  loadingText.value = '正在登录...'
+const isLoggedIn = computed(() => authToken.value.length > 0)
 
-  const response = await request.post<LoginResponse>('/login', {
-    body: {
-      password: '123456',
-      username: 'admin'
+class LoginFlowService {
+  userLoading = false
+
+  private async login() {
+    loadingText.value = '正在登录...'
+
+    const response = await request.post<LoginResponse>('/login', {
+      body: {
+        password: '123456',
+        username: 'admin'
+      }
+    })
+
+    authToken.value = response.data.token
+    loginMessage.value = `${response.message}，账号：${response.data.username}`
+  }
+
+  private async loadUserInfo() {
+    loadingText.value = '正在加载用户信息...'
+
+    const response = await request.get<UserInfoResponse>('/user/info')
+    userInfo.value = response.data
+  }
+
+  @Loading({
+    key: 'userLoading',
+    onChange: (loading) => {
+      userLoading.value = loading
     }
   })
+  async loginAndLoadUserInfo() {
+    userError.value = ''
+    userInfo.value = null
+    loginMessage.value = ''
 
-  loginMessage.value = `${response.message}，账号：${response.data.username}`
-}
-
-async function loadUserInfo() {
-  loadingText.value = '正在加载用户信息...'
-
-  const response = await request.get<UserInfoResponse>('/user/info')
-  userInfo.value = response.data
-}
-
-async function loginAndLoadUserInfo() {
-  userLoading.value = true
-  userError.value = ''
-  userInfo.value = null
-  loginMessage.value = ''
-
-  try {
-    await login()
-    await loadUserInfo()
-  } catch (error) {
-    userError.value =
-      error instanceof Error ? error.message : '登录或用户信息加载失败'
-  } finally {
-    userLoading.value = false
+    try {
+      await this.login()
+      await this.loadUserInfo()
+    } catch (error) {
+      userError.value =
+        error instanceof Error ? error.message : '登录或用户信息加载失败'
+    }
   }
 }
 
-onMounted(() => {
-  void loginAndLoadUserInfo()
-})
+const loginFlowService = new LoginFlowService()
+
+function loginAndLoadUserInfo() {
+  void loginFlowService.loginAndLoadUserInfo()
+}
+
+function logout() {
+  authToken.value = ''
+  userInfo.value = null
+  userError.value = ''
+  loginMessage.value = '已退出登录'
+}
 </script>
 
 <style lang="scss">
@@ -148,6 +196,11 @@ onMounted(() => {
   border: 1px solid $color-border;
   background: linear-gradient(180deg, #ffffff 0%, #f7faff 100%);
   box-shadow: $shadow-card;
+}
+
+.actions {
+  display: flex;
+  margin-bottom: 16px;
 }
 
 .user-card {
@@ -209,6 +262,33 @@ h1 {
 
 .error {
   color: #dc2626;
+}
+
+.button {
+  position: relative;
+  border: 0;
+  border-radius: $radius-pill;
+  padding: 10px 16px;
+  color: #ffffff;
+  background: $color-primary;
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+
+  &:hover:not(:disabled) {
+    background: $color-primary-hover;
+  }
+}
+
+.button.is-loading {
+  min-width: 92px;
+}
+
+.button-secondary {
+  background: $color-text-muted;
 }
 
 </style>
